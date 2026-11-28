@@ -993,24 +993,35 @@ function qtdCompra(f, q) {
   const txt = bruto >= 1000 ? `${n1(bruto / 1000)} kg` : `${n0(Math.ceil(bruto / 10) * 10)} g`;
   return f.cru && f.cru !== 1 ? `${txt} cru` : txt;
 }
-function listaCompras(c) {
+/* Frescos estragam rápido: em listas de mais de uma semana, aparecem com a quantidade semanal */
+const FRESCOS = new Set(['paofrances', 'paoint', 'iogurte', 'queijo', 'cottage', 'abacate']);
+function ehFresco(f) { return f.gr === 'fruta' || f.gr === 'veg' || FRESCOS.has(f.id); }
+const PERIODOS = { 1: 'a semana', 2: '2 semanas', 4: 'o mês' };
+function listaCompras(c, semanas = 1) {
   const tot = {};
   for (let d = 0; d < 7; d++) for (const ref of resolverDia(d, c)) for (const it of ref.itens) tot[it.id] = (tot[it.id] || 0) + it.q;
   const ordem = Object.keys(GRUPOS);
   const grupos = {};
   for (const [id, q] of Object.entries(tot)) {
     const f = A[id];
-    (grupos[f.gr] = grupos[f.gr] || []).push({ id, nome: f.compra || f.n, qtd: qtdCompra(f, q) });
+    const fresco = semanas > 1 && ehFresco(f);
+    (grupos[f.gr] = grupos[f.gr] || []).push({ id, nome: f.compra || f.n, qtd: qtdCompra(f, fresco ? q : q * semanas), fresco });
   }
   return ordem.filter(g => grupos[g]).map(g => ({ gr: g, itens: grupos[g].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR')) }));
 }
-function textoCompras(c) {
-  return 'Lista de compras da semana\n' + listaCompras(c).map(g => `\n${GRUPOS[g.gr]}\n` + g.itens.map(it => `${state.compras[it.id] ? '✓' : '•'} ${it.nome}: ${it.qtd}`).join('\n')).join('\n');
+function textoCompras(c, semanas = 1) {
+  const grupos = listaCompras(c, semanas);
+  const linha = it => `${state.compras[it.id] ? '✓' : '•'} ${it.nome}: ${it.qtd}`;
+  let txt = `Lista de compras para ${PERIODOS[semanas]}\n`;
+  for (const g of grupos) { const its = g.itens.filter(it => !it.fresco); if (its.length) txt += `\n${GRUPOS[g.gr]}\n` + its.map(linha).join('\n') + '\n'; }
+  const frescos = grupos.flatMap(g => g.itens.filter(it => it.fresco));
+  if (frescos.length) txt += `\nFrescos (compre toda semana)\n` + frescos.map(it => `${linha(it)} por semana`).join('\n') + '\n';
+  return txt.trim();
 }
 
 'use strict';
 /* ================= Interface ================= */
-const ui = { aba: 'hoje', dia: idxSemana(), guia: null, periodo: 90, busca: '', grupo: 'todos', trocaId: 'arroz', trocaG: 100, trocaPor: 'k' };
+const ui = { aba: 'hoje', dia: idxSemana(), guia: null, periodo: 90, busca: '', grupo: 'todos', trocaId: 'arroz', trocaG: 100, trocaPor: 'k', comprasSem: 1 };
 
 const IC = {
   hoje: '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="4.5"/></svg>',
@@ -1385,9 +1396,17 @@ function gTreino() {
   <p>Não são obrigatórios: comida resolve. O whey é só um jeito prático de bater a proteína. A creatina é o suplemento com mais estudos para força; se quiser usar, converse com um nutricionista.</p>`;
 }
 function gCompras(c) {
-  const grupos = listaCompras(c);
-  return `<p class="muted">Quantidades para os 7 dias do cardápio atual, já em peso de compra. Arredonde para as embalagens do mercado.</p>
-  ${grupos.map(g => `<div class="grupo-t">${GRUPOS[g.gr]}</div>${g.itens.map(it => `<button class="compra ${state.compras[it.id] ? 'ok' : ''}" data-act="compra" data-id="${it.id}" aria-pressed="${!!state.compras[it.id]}"><span class="cx">${state.compras[it.id] ? IC.check : ''}</span><span class="cn">${esc(it.nome)}</span><span class="cq">${esc(it.qtd)}</span></button>`).join('')}`).join('')}
+  const sem = ui.comprasSem, grupos = listaCompras(c, sem);
+  const item = (it, sufixo = '') => `<button class="compra ${state.compras[it.id] ? 'ok' : ''}" data-act="compra" data-id="${it.id}" aria-pressed="${!!state.compras[it.id]}"><span class="cx">${state.compras[it.id] ? IC.check : ''}</span><span class="cn">${esc(it.nome)}</span><span class="cq">${esc(it.qtd)}${sufixo}</span></button>`;
+  const estoque = grupos.map(g => ({ gr: g.gr, itens: g.itens.filter(it => !it.fresco) })).filter(g => g.itens.length);
+  const frescos = grupos.flatMap(g => g.itens.filter(it => it.fresco));
+  const intro = sem === 1
+    ? 'Quantidades para os 7 dias do cardápio atual, já em peso de compra. Arredonde para as embalagens do mercado.'
+    : `Quantidades para ${PERIODOS[sem]}${sem === 4 ? ' (4 semanas)' : ''}, já em peso de compra. Carnes dá para congelar em porções. Frutas, legumes, pães e laticínios frescos aparecem no fim com a quantidade de uma semana, para comprar toda semana.`;
+  return `<div class="seg" style="margin:4px 0 14px">${[[1, '1 semana'], [2, '2 semanas'], [4, '1 mês']].map(([v, n]) => `<button class="${sem === v ? 'on' : ''}" data-act="comprasSem" data-v="${v}">${n}</button>`).join('')}</div>
+  <p class="muted">${intro}</p>
+  ${estoque.map(g => `<div class="grupo-t">${GRUPOS[g.gr]}</div>${g.itens.map(it => item(it)).join('')}`).join('')}
+  ${frescos.length ? `<div class="grupo-t" style="margin-top:24px">Frescos, compre toda semana</div>${frescos.map(it => item(it, ' por semana')).join('')}` : ''}
   <div class="acoes duas"><button class="btn" data-act="copiarCompras">Copiar lista</button><button class="btn ghost" data-act="limparCompras">Desmarcar tudo</button></div>`;
 }
 function gAgua(c) {
@@ -1769,7 +1788,8 @@ const acoes = {
   trocaPor: el => { ui.trocaPor = el.dataset.v; render(); },
   compra: el => { const id = el.dataset.id; if (state.compras[id]) delete state.compras[id]; else state.compras[id] = true; salvar(); render(); },
   limparCompras: () => { state.compras = {}; salvar(); render(); },
-  copiarCompras: () => copiar(textoCompras(calcular(state.profile))),
+  copiarCompras: () => copiar(textoCompras(calcular(state.profile), ui.comprasSem)),
+  comprasSem: el => { ui.comprasSem = +el.dataset.v; render(); },
   editarPerfil: () => abrirOnb(true),
   excluir: () => sheetExcluir(),
   tema: el => { state.tema = el.dataset.v; salvar(); render(); },
@@ -1841,7 +1861,16 @@ try { matchMedia('(prefers-color-scheme: dark)').addEventListener('change', () =
 
 if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
 render();
-if ('serviceWorker' in navigator && location.protocol.startsWith('http')) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  // Quando chega uma versão nova do app, recarrega uma vez (se você não estiver no meio de um cadastro)
+  const tinhaSW = !!navigator.serviceWorker.controller;
+  let recarregou = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!tinhaSW || recarregou || sheetAberta || !$('#onb').hidden) return;
+    recarregou = true; location.reload();
+  });
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
 
 </script>
 </body>

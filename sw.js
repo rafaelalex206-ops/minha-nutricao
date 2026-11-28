@@ -1,5 +1,5 @@
-// Minha Nutrição — funciona offline e se atualiza sozinho na próxima abertura
-const CACHE = 'minha-nutricao-v1';
+// Minha Nutrição — funciona offline e pega a versão nova sempre que houver internet
+const CACHE = 'minha-nutricao-v2';
 const ARQUIVOS = ['./', './index.html', './manifest.json', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', e => {
@@ -14,23 +14,30 @@ self.addEventListener('activate', e => {
   );
 });
 
-// Mostra o que está salvo na hora e busca a versão nova em segundo plano
+async function guardar(req, res) {
+  if (res && res.ok) { const c = await caches.open(CACHE); await c.put(req, res.clone()); }
+  return res;
+}
+
 self.addEventListener('fetch', e => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
-  const rede = fetch(req).then(async res => {
-    if (res && res.ok) {
-      const c = await caches.open(CACHE);
-      await c.put(req, res.clone());
-    }
-    return res;
-  }).catch(() => null);
+
+  // Página do app: tenta a internet primeiro (versão mais nova); sem internet, usa a salva
+  if (req.mode === 'navigate') {
+    e.respondWith(
+      fetch(req).then(res => guardar(req, res))
+        .catch(() => caches.match(req, { ignoreSearch: true }).then(r => r || caches.match('./index.html')))
+        .then(r => r || Response.error())
+    );
+    return;
+  }
+
+  // Ícones e arquivos: mostra o salvo na hora e atualiza em segundo plano
+  const rede = fetch(req).then(res => guardar(req, res)).catch(() => null);
   e.waitUntil(rede);
   e.respondWith(
-    caches.match(req, { ignoreSearch: true }).then(salvo => {
-      if (salvo) return salvo;
-      return rede.then(res => res || (req.mode === 'navigate' ? caches.match('./index.html') : null))
-        .then(res => res || Response.error());
-    })
+    caches.match(req, { ignoreSearch: true })
+      .then(salvo => salvo || rede.then(res => res || Response.error()))
   );
 });
